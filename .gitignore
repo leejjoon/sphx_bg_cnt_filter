@@ -1,0 +1,56 @@
+# Byte-compiled / cached / packaged Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+build/
+dist/
+*.egg
+*.eggs/
+*.egg-info/
+pip-wheel-metadata/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Testing / coverage
+.pytest_cache/
+.tox/
+.coverage
+.coverage.*
+htmlcov/
+.cache/
+
+# Type checkers
+.mypy_cache/
+.pyright/
+.pytype/
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+.spyderproject
+.spyproject
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Claude Code project state
+.claude/
+
+# Test data and derived outputs
+#
+# The SSDC L2 FITS at test/level2_*.fits is ~69 MB; the wavelength map,
+# mask, and contour-filtered outputs are 8–16 MB each. None of these
+# belong in a vanilla git repo. If you need to version the L2 input,
+# use git-lfs and `git add -f test/level2_*.fits`.
+test/*.fits
+test/*.png

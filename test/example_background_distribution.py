@@ -1,0 +1,298 @@
+# %% [markdown]
+# # How to use `sphx_bg_cnt_filter` — background extraction demo
+#
+# This example shows the typical two-step call you need to apply the
+# LVF contour filter to a SPHEREx detector image with pipeline-style
+# masking:
+#
+#     from sphx_bg_cnt_filter import contour_filter, sigma_clip_mask
+#
+#     sc_mask  = sigma_clip_mask(data=image, wl_array=wl_map,
+#                                n_contour=2048, sigma=3.0,
+#                                mask=flags_mask)
+#     mask     = ((flags_mask != 0) & (sc_mask != 0)).astype(np.int8)
+#     filtered = contour_filter(data=image, wl_array=wl_map,
+#                               n_contour=17, mask=mask,
+#                               agg='median')
+#
+# Everything else in this script is just visualisation. We
+#
+# * load the test L2 image, the per-pixel wavelength map, and the
+#   FLAGS-derived mask,
+# * AND-combine FLAGS with a per-LVF-band sigma-clip mask, matching the
+#   upstream pipeline order,
+# * run `contour_filter` to get the filtered image,
+# * recover the per-band background that was subtracted as
+#   `image - filtered` (constant inside each band),
+# * plot the pixel-value distribution before vs. after subtraction.
+#
+# Plotting strategy: we never scatter individual pixels (~4M of them).
+# Instead we summarise with
+# * a 2-D histogram of (wavelength, pixel value) — dense, fast, lossless
+#   in shape — with the per-band background mean overlaid,
+# * a 1-D histogram of pixel values (good pixels only) before vs. after
+#   subtraction,
+# * a line plot of the per-band background level vs. wavelength.
+#
+# Run as a script:
+#     .venv/bin/python test/example_background_distribution.py
+# Or open in Jupyter / VS Code — the `# %%` cell markers are recognised.
+
+# %%
+import os
+
+import numpy as np
+from astropy.io import fits
+import matplotlib.pyplot as plt
+
+from sphx_bg_cnt_filter import (
+    contour_filter,
+    build_log_bin_edges,
+    get_band_indices,
+    sigma_clip_mask,
+)
+
+# Run this script (or open the notebook) from the directory that
+# contains the FITS inputs — i.e., `test/`.
+HERE = "."
+IMAGE_FITS = os.path.join(
+    HERE, "level2_2025W23_1C_0165_1D4_spx_l2b-v19-2025-251.fits"
+)
+WL_FITS   = os.path.join(HERE, "wavelength_map.fits")
+MASK_FITS = os.path.join(HERE, "mask.fits")
+
+N_CONTOUR = 17
+
+# Sigma-clip parameters. The upstream SigmaClipParams default is 2048
+# bands; here we use 4× the contour-filter resolution (17 × 4 = 68),
+# which is finer than the contour bands but still gives plenty of
+# pixels per band for a stable sigma estimate. astropy default
+# maxiters=5.
+SIGMA       = 3.0
+SC_NCONTOUR = 17 * 4
+SC_MAXITERS = 5
+
+OUT_PNG = os.path.join(HERE, "example_background_distribution.png")
+
+# %% [markdown]
+# ## 1. Load inputs
+#
+# `wavelength_map.fits` and `mask.fits` are produced by
+# `test/build_inputs.py`; run it once before this script. The mask read
+# here is the FLAGS-derived bad-pixel mask only — sigma-clipping is
+# layered on next, matching the upstream pipeline order
+# (FLAGS → sources → DBS → sigma_clip → pixelmask → contour filter).
+
+# %%
+with fits.open(IMAGE_FITS, memmap=False) as hdul:
+    image = np.asarray(hdul["IMAGE"].data, dtype=float)
+wl_map     = np.asarray(fits.getdata(WL_FITS), dtype=float)
+flags_mask = np.asarray(fits.getdata(MASK_FITS))   # 1 = good, 0 = bad
+
+print(f"image  : shape={image.shape}, "
+      f"finite={np.isfinite(image).sum():,}/{image.size:,}")
+print(f"wl_map : {wl_map.min():.3f}–{wl_map.max():.3f} um")
+print(f"flags  : {int((flags_mask != 0).sum()):,} good / "
+      f"{flags_mask.size:,} total "
+      f"({100 * (flags_mask != 0).sum() / flags_mask.size:.1f}%)")
+
+# %% [markdown]
+# ## 2. Build the sigma-clip mask and AND it with FLAGS
+#
+# `sigma_clip_mask` reproduces the upstream `__get_sigmaclipmask` step
+# (`pixelmask.py:105`). It returns a 1=keep / 0=clipped int8 array,
+# clipping per log-spaced LVF band so the rejection threshold tracks the
+# wavelength-dependent sky brightness. The result is AND-combined with
+# the FLAGS mask before passing to `contour_filter`.
+
+# %%
+sc_mask = sigma_clip_mask(
+    data=image,
+    wl_array=wl_map,
+    n_contour=SC_NCONTOUR,
+    sigma=SIGMA,
+    maxiters=SC_MAXITERS,
+    mask=flags_mask,        # exclude already-bad pixels from the band stats
+)
+mask = ((flags_mask != 0) & (sc_mask != 0)).astype(np.int8)
+
+n_clipped = int(((flags_mask != 0) & (sc_mask == 0)).sum())
+n_good    = int((mask != 0).sum())
+print(f"sigma-clip rejected {n_clipped:,} extra pixels "
+      f"(sigma={SIGMA}, n={SC_NCONTOUR})")
+print(f"final  : {n_good:,} good / {mask.size:,} total "
+      f"({100 * n_good / mask.size:.1f}%)")
+
+# %% [markdown]
+# ## 3. Apply the contour filter — the only call you need
+#
+# `contour_filter` returns a new array; `image` is not modified. Masked
+# pixels and pre-existing NaNs are excluded from the per-band aggregate
+# but the subtraction is applied to *every* pixel in the band (matching
+# the upstream pipeline).
+#
+# We pass ``agg='median'`` here for robustness against any outliers
+# that survived sigma-clipping. Note: this **diverges from upstream**
+# (which uses ``np.nanmean``); the package default is still ``'mean'``
+# so out-of-the-box use stays bit-exact with the SPHEREx pipeline.
+
+# %%
+filtered = contour_filter(
+    data=image,
+    wl_array=wl_map,
+    n_contour=N_CONTOUR,
+    mask=mask,
+    agg="median",
+)
+
+# %% [markdown]
+# ## 4. Recover the per-band background
+#
+# The filter subtracts a single constant from every pixel in a band, so
+# the background level in band *i* is just `image[ndxs] - filtered[ndxs]`
+# evaluated at any pixel in that band where neither array is NaN.
+# `build_log_bin_edges` and `get_band_indices` are exposed for exactly
+# this kind of post-hoc analysis.
+
+# %%
+edges = build_log_bin_edges(wl_map, N_CONTOUR)
+band_centers = np.sqrt(edges[:-1] * edges[1:])  # geometric mean — log-bin centre
+
+band_bg = np.full(N_CONTOUR, np.nan)
+for i in range(N_CONTOUR):
+    ndxs = get_band_indices(wl_map, edges, i)
+    diff = image[ndxs] - filtered[ndxs]
+    finite = np.isfinite(diff)
+    if finite.any():
+        # any finite element works — the subtraction is constant per band
+        band_bg[i] = diff[finite][0]
+
+print(f"band backgrounds (MJy/sr): min={np.nanmin(band_bg):.3f}, "
+      f"max={np.nanmax(band_bg):.3f}, "
+      f"median={np.nanmedian(band_bg):.3f}")
+
+# Sanity check: with agg='median', the post-filter band *median* over
+# good pixels should be ~0 (the band *mean* generally won't be).
+mask_bool = mask.astype(bool)
+post_med = np.full(N_CONTOUR, np.nan)
+for i in range(N_CONTOUR):
+    ndxs = get_band_indices(wl_map, edges, i)
+    v = filtered[ndxs]
+    v = v[mask_bool[ndxs] & np.isfinite(v)]
+    if v.size:
+        post_med[i] = np.median(v)
+print(f"post-filter band medians (should be ~0): "
+      f"max|.|={np.nanmax(np.abs(post_med)):.2e}")
+
+# %% [markdown]
+# ## 5. Build the figure
+#
+# Flatten only the good pixels for the histograms — masked pixels and
+# NaNs would dominate the dynamic range otherwise.
+
+# %%
+good = mask_bool & np.isfinite(image) & np.isfinite(filtered)
+wl_good   = wl_map[good]
+pre_good  = image[good]
+post_good = filtered[good]
+
+# Robust y-range for the 2-D histograms. Use *separate* percentile
+# edges for the pre- and post-subtraction panels: after filtering, the
+# distribution sits near zero with much smaller spread, so reusing the
+# pre-filter range would compress all the post-filter structure into a
+# narrow strip.
+def _percentile_edges(values, n=200, frac_pad=0.05, q=(0.5, 99.5)):
+    lo, hi = np.percentile(values, q)
+    pad = frac_pad * (hi - lo)
+    return np.linspace(lo - pad, hi + pad, n)
+
+x_edges      = np.logspace(np.log10(edges[0]), np.log10(edges[-1]), 200)
+y_edges_pre  = _percentile_edges(pre_good)
+y_edges_post = _percentile_edges(post_good)
+
+H_pre,  _, _ = np.histogram2d(wl_good, pre_good,  bins=[x_edges, y_edges_pre])
+H_post, _, _ = np.histogram2d(wl_good, post_good, bins=[x_edges, y_edges_post])
+
+# %%
+fig = plt.figure(figsize=(12, 9), constrained_layout=True)
+gs = fig.add_gridspec(2, 2, height_ratios=[1, 1])
+
+ax_pre  = fig.add_subplot(gs[0, 0])
+ax_post = fig.add_subplot(gs[0, 1])   # independent y — see y_edges_post
+ax_bg   = fig.add_subplot(gs[1, 0])
+ax_hist = fig.add_subplot(gs[1, 1])
+
+# Use pcolormesh (not imshow): the wavelength bins are log-spaced, so
+# we need the cell widths to follow the actual edge positions. With
+# imshow + set_xscale('log') the axis would be relabelled but the cells
+# would stay laid out linearly, distorting the bin widths.
+
+# Panel A: pre-subtraction 2-D histogram with band background overlaid.
+mesh0 = ax_pre.pcolormesh(
+    x_edges, y_edges_pre, np.log10(H_pre.T + 1.0),
+    cmap="magma", shading="flat",
+)
+ax_pre.set_xscale("log")
+ax_pre.plot(band_centers, band_bg, "o-", color="cyan", lw=1.5, ms=4,
+            label="band background (subtracted)")
+for e in edges:
+    ax_pre.axvline(e, color="white", lw=0.4, alpha=0.3)
+ax_pre.set_title("Before: pixel value vs. wavelength")
+ax_pre.set_xlabel("wavelength (um)")
+ax_pre.set_ylabel("pixel value (MJy/sr)")
+ax_pre.legend(loc="upper right", fontsize=9)
+fig.colorbar(mesh0, ax=ax_pre, label="log10(count + 1)")
+
+# Panel B: post-subtraction 2-D histogram. y-extent is set from the
+# post-filter percentiles so the residuals around zero fill the panel
+# rather than getting squashed into one row at the bottom.
+mesh1 = ax_post.pcolormesh(
+    x_edges, y_edges_post, np.log10(H_post.T + 1.0),
+    cmap="magma", shading="flat",
+)
+ax_post.set_xscale("log")
+ax_post.axhline(0.0, color="cyan", lw=1.0, alpha=0.8,
+                label="post-filter band median ~= 0")
+ax_post.plot(band_centers, post_med, "o", color="cyan", ms=3)
+for e in edges:
+    ax_post.axvline(e, color="white", lw=0.4, alpha=0.3)
+ax_post.set_title("After: pixel value vs. wavelength")
+ax_post.set_xlabel("wavelength (um)")
+ax_post.legend(loc="upper right", fontsize=9)
+fig.colorbar(mesh1, ax=ax_post, label="log10(count + 1)")
+
+# Panel C: per-band background level (the thing the filter subtracts).
+ax_bg.plot(band_centers, band_bg, "o-", color="C3")
+ax_bg.set_xscale("log")
+ax_bg.axhline(0.0, color="0.5", lw=0.7)
+for e in edges:
+    ax_bg.axvline(e, color="0.85", lw=0.5, zorder=0)
+ax_bg.set_title(f"Per-band background ({N_CONTOUR} log-spaced bands)")
+ax_bg.set_xlabel("band centre wavelength (um)")
+ax_bg.set_ylabel("band mean (MJy/sr)")
+
+# Panel D: 1-D distribution before vs. after, log-y, good pixels only.
+val_lo, val_hi = np.percentile(
+    np.concatenate([pre_good, post_good]), [0.1, 99.9]
+)
+hist_edges = np.linspace(val_lo, val_hi, 200)
+ax_hist.hist(pre_good,  bins=hist_edges, histtype="step", lw=1.5,
+             color="C0", label="before")
+ax_hist.hist(post_good, bins=hist_edges, histtype="step", lw=1.5,
+             color="C3", label="after")
+ax_hist.axvline(0.0, color="0.5", lw=0.7)
+ax_hist.set_yscale("log")
+ax_hist.set_title("Pixel-value distribution (good pixels)")
+ax_hist.set_xlabel("pixel value (MJy/sr)")
+ax_hist.set_ylabel("count")
+ax_hist.legend()
+
+fig.suptitle(
+    "SPHEREx LVF contour filter — background extraction & subtraction "
+    f"(FLAGS + {SIGMA:g}-sigma clip, n={SC_NCONTOUR} bands)",
+    fontsize=13,
+)
+
+fig.savefig(OUT_PNG, dpi=130)
+print(f"wrote {OUT_PNG}")
+plt.show()
