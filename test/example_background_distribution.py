@@ -62,11 +62,13 @@ from sphx_bg_cnt_filter import (
 # Run this script (or open the notebook) from the directory that
 # contains the FITS inputs — i.e., `test/`.
 HERE = "."
+HERE = "level2_2025W23_1C_D4"
 IMAGE_FITS = os.path.join(
-    HERE, "level2_2025W23_1C_0165_1D4_spx_l2b-v19-2025-251.fits"
+    # HERE, "level2_2025W23_1C_0165_1D4_spx_l2b-v19-2025-251.fits"
+    HERE, "level2_2025W23_1C_0166_3D4_spx_l2b-v19-2025-251.fits"
 )
 
-N_CONTOUR = 17
+N_CONTOUR = 17*8
 
 # Sigma-clip parameters. The upstream SigmaClipParams default is 2048
 # bands; here we use 4× the contour-filter resolution (17 × 4 = 68),

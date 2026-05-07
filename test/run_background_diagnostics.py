@@ -5,6 +5,8 @@ figure from that .npz. Run from the directory holding the FITS input.
 
 import os
 
+import numpy as np
+
 from sphx_bg_cnt_filter.diagnostics import (
     extract_background_diagnostics,
     plot_background_diagnostics,
@@ -17,6 +19,10 @@ IMAGE_FITS = os.path.join(
 NPZ_PATH = os.path.join(HERE, "background_diagnostics.npz")
 OUT_PNG = os.path.join(HERE, "background_diagnostics.png")
 
-extract_background_diagnostics(IMAGE_FITS, NPZ_PATH)
-plot_background_diagnostics(NPZ_PATH, output_png=OUT_PNG, show=True)
+data = extract_background_diagnostics(IMAGE_FITS)
+np.savez_compressed(NPZ_PATH, **data)
+with np.load(NPZ_PATH, allow_pickle=False) as d:
+    plot_background_diagnostics(d, output_png=OUT_PNG, show=True)
 print(f"wrote {NPZ_PATH} and {OUT_PNG}")
+
+# fs.ls("nasa-irsa-spherex/qr2/level2", detail=False)

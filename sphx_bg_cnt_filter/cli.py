@@ -37,6 +37,7 @@ import numpy as np
 from astropy.io import fits
 
 from .filter import contour_filter, sigma_clip_mask
+from .io import fits_open
 
 # Bit position for MP_SOURCE in SSDC FLAGS. We exclude this bit from the
 # default bad-pixel mask because "pixel contains a source" is not a
@@ -47,7 +48,7 @@ _SOURCE_FLAG_KEY = "MP_SOURCE"
 
 def _load_array(path, ext):
     """Read a FITS HDU and return its data as a numpy array."""
-    with fits.open(path, memmap=False) as hdul:
+    with fits_open(path) as hdul:
         try:
             hdu = hdul[ext]
         except (KeyError, IndexError) as exc:
@@ -71,7 +72,7 @@ def _resolve_ext(arg):
 
 def _has_hdu(path, name):
     name = name.upper()
-    with fits.open(path, memmap=False) as hdul:
+    with fits_open(path) as hdul:
         return any((hdu.name or "").upper() == name for hdu in hdul)
 
 
@@ -89,7 +90,7 @@ def _flags_mask_from_input(path, flags_ext, image):
     falls back to "no default mask".
     """
     try:
-        with fits.open(path, memmap=False) as hdul:
+        with fits_open(path) as hdul:
             try:
                 hdu = hdul[flags_ext]
             except (KeyError, IndexError):
@@ -409,7 +410,7 @@ def main(argv=None):
         else:
             out_path = args.input + ".cntfilt.fits"
 
-    with fits.open(args.input, memmap=False) as hdul:
+    with fits_open(args.input) as hdul:
         try:
             in_hdu = hdul[data_ext]
             header = in_hdu.header.copy()

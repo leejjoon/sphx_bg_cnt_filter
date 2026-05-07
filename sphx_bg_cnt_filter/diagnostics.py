@@ -3,20 +3,22 @@ Two-step diagnostic helpers for the LVF contour-filter background.
 
 `extract_background_diagnostics` runs the same pipeline as
 `example_background_distribution.py` (FLAGS mask -> sigma-clip -> per-band
-background -> subtraction) and writes a single .npz file holding everything
-the figure needs: per-band background and edges, the 2-D (wavelength,
-pixel-value) histograms before and after subtraction, the 1-D pixel-value
-histograms, and the title metadata.
+background -> subtraction) and returns a dict holding everything the figure
+needs: per-band background and edges, the 2-D (wavelength, pixel-value)
+histograms before and after subtraction, the 1-D pixel-value histograms, and
+the title metadata. The dict is npz-compatible: persist it with
+``np.savez_compressed(path, **data)`` and reload with ``np.load(path)``.
 
-`plot_background_diagnostics` reads that .npz back and reproduces the figure.
-The .npz is self-contained -- no FITS or wavelength map required at plot
-time.
+`plot_background_diagnostics` reproduces the figure from any mapping with
+those keys -- the dict above, or an ``NpzFile`` from ``np.load``. The data
+is self-contained -- no FITS or wavelength map required at plot time.
 """
 
+import contextlib
 import os
 
 import numpy as np
-from astropy.io import fits
+from astropy.io.fits import HDUList
 
 from .filter import (
     compute_background,
@@ -28,6 +30,7 @@ from .inputs import (
     mask_from_flags,
     wavelength_map_from_anchors,
 )
+from .io import fits_open
 
 
 def _percentile_edges(values, n=200, frac_pad=0.05, q=(0.5, 99.5)):
@@ -38,7 +41,6 @@ def _percentile_edges(values, n=200, frac_pad=0.05, q=(0.5, 99.5)):
 
 def extract_background_diagnostics(
     image_fits,
-    output_npz,
     n_contour=17 * 8,
     sigma=3.0,
     sc_ncontour=17 * 4,
@@ -49,15 +51,28 @@ def extract_background_diagnostics(
 ):
     """
     Run the FLAGS + sigma-clip + contour-filter pipeline on an L2 FITS file
-    and write all data needed to re-render the diagnostic figure to a single
-    .npz file.
+    and return all data needed to re-render the diagnostic figure as a dict
+    of NumPy arrays.
 
-    The output file holds: per-band background and edges, post-filter band
+    ``image_fits`` may be either an fsspec-supported path/URI (string) or an
+    already-open ``astropy.io.fits.HDUList``. When an HDUList is given, it is
+    used in place and not closed.
+
+    The returned dict holds: per-band background and edges, post-filter band
     medians, 2-D (wavelength, pixel-value) histograms for before and after
     subtraction, 1-D pixel-value histograms (good pixels only), and the
-    metadata strings used in the figure title.
+    metadata strings used in the figure title. It is npz-compatible -- pass
+    it through ``np.savez_compressed(path, **data)`` to persist, and
+    ``np.load(path)`` to reload.
     """
-    with fits.open(image_fits, memmap=False) as hdul:
+    if isinstance(image_fits, HDUList):
+        ctx = contextlib.nullcontext(image_fits)
+        source_name = image_fits.filename() or "<HDUList>"
+    else:
+        ctx = fits_open(image_fits)
+        source_name = image_fits
+
+    with ctx as hdul:
         image = np.asarray(hdul["IMAGE"].data, dtype=float)
         flags = np.asarray(hdul["FLAGS"].data)
         flags_header = hdul["FLAGS"].header
@@ -119,8 +134,7 @@ def extract_background_diagnostics(
     pre_hist, _ = np.histogram(pre_good, bins=hist_edges)
     post_hist, _ = np.histogram(post_good, bins=hist_edges)
 
-    np.savez_compressed(
-        output_npz,
+    return dict(
         band_bg=band_bg,
         edges=edges,
         band_centers=band_centers,
@@ -137,19 +151,20 @@ def extract_background_diagnostics(
         sigma=np.float64(sigma),
         sc_ncontour=np.int64(sc_ncontour),
         agg=np.array(agg),
-        source=np.array(os.path.basename(image_fits)),
+        source=np.array(os.path.basename(source_name)),
     )
-    return output_npz
 
 
-def plot_background_diagnostics(npz_path, output_png=None, show=False):
+def plot_background_diagnostics(data, output_png=None, show=False):
     """
-    Re-render the diagnostic figure from a file produced by
-    `extract_background_diagnostics`. Returns the matplotlib Figure.
+    Re-render the diagnostic figure from the data produced by
+    `extract_background_diagnostics`. ``data`` is any mapping with the keys
+    that function returns -- the dict itself, or an ``NpzFile`` obtained
+    from ``np.load``. Returns the matplotlib Figure.
     """
     import matplotlib.pyplot as plt
 
-    d = np.load(npz_path, allow_pickle=False)
+    d = data
 
     band_bg = d["band_bg"]
     edges = d["edges"]
