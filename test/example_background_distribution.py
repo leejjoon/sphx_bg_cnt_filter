@@ -1,19 +1,26 @@
 # %% [markdown]
 # # How to use `sphx_bg_cnt_filter` — background extraction demo
 #
-# This example shows the typical two-step call you need to apply the
-# LVF contour filter to a SPHEREx detector image with pipeline-style
-# masking:
+# This example shows the typical pipeline-style call sequence: build a
+# mask, derive the 1-D per-band background, then subtract it.
 #
-#     from sphx_bg_cnt_filter import contour_filter, sigma_clip_mask
+#     from sphx_bg_cnt_filter import (
+#         compute_background, sigma_clip_mask, subtract_background,
+#     )
 #
-#     sc_mask  = sigma_clip_mask(data=image, wl_array=wl_map,
-#                                n_contour=2048, sigma=3.0,
-#                                mask=flags_mask)
-#     mask     = ((flags_mask != 0) & (sc_mask != 0)).astype(np.int8)
-#     filtered = contour_filter(data=image, wl_array=wl_map,
-#                               n_contour=17, mask=mask,
-#                               agg='median')
+#     sc_mask        = sigma_clip_mask(data=image, wl_array=wl_map,
+#                                      n_contour=2048, sigma=3.0,
+#                                      mask=flags_mask)
+#     mask           = ((flags_mask != 0) & (sc_mask != 0)).astype(np.int8)
+#     band_bg, edges = compute_background(data=image, wl_array=wl_map,
+#                                         n_contour=17, mask=mask,
+#                                         agg='median')
+#     filtered       = subtract_background(data=image, wl_array=wl_map,
+#                                          band_bg=band_bg, edges=edges)
+#
+# `contour_filter` is still available as a one-shot wrapper around
+# those two calls; we use the explicit form here so the per-band
+# background is in hand for plotting.
 #
 # Everything else in this script is just visualisation. We
 #
@@ -21,9 +28,7 @@
 #   FLAGS-derived mask,
 # * AND-combine FLAGS with a per-LVF-band sigma-clip mask, matching the
 #   upstream pipeline order,
-# * run `contour_filter` to get the filtered image,
-# * recover the per-band background that was subtracted as
-#   `image - filtered` (constant inside each band),
+# * derive the 1-D per-band background and subtract it from the image,
 # * plot the pixel-value distribution before vs. after subtraction.
 #
 # Plotting strategy: we never scatter individual pixels (~4M of them).
@@ -46,11 +51,11 @@ from astropy.io import fits
 import matplotlib.pyplot as plt
 
 from sphx_bg_cnt_filter import (
-    contour_filter,
-    build_log_bin_edges,
+    compute_background,
     get_band_indices,
     mask_from_flags,
     sigma_clip_mask,
+    subtract_background,
     wavelength_map_from_anchors,
 )
 
@@ -139,12 +144,12 @@ print(f"final  : {n_good:,} good / {mask.size:,} total "
       f"({100 * n_good / mask.size:.1f}%)")
 
 # %% [markdown]
-# ## 3. Apply the contour filter — the only call you need
+# ## 3. Derive the 1-D per-band background
 #
-# `contour_filter` returns a new array; `image` is not modified. Masked
-# pixels and pre-existing NaNs are excluded from the per-band aggregate
-# but the subtraction is applied to *every* pixel in the band (matching
-# the upstream pipeline).
+# `compute_background` returns the per-band background as a length-`N_CONTOUR`
+# array along with the log-spaced wavelength edges that define the
+# bands. Masked pixels and pre-existing NaNs are excluded from the
+# per-band aggregate.
 #
 # We pass ``agg='median'`` here for robustness against any outliers
 # that survived sigma-clipping. Note: this **diverges from upstream**
@@ -152,39 +157,35 @@ print(f"final  : {n_good:,} good / {mask.size:,} total "
 # so out-of-the-box use stays bit-exact with the SPHEREx pipeline.
 
 # %%
-filtered = contour_filter(
+band_bg, edges = compute_background(
     data=image,
     wl_array=wl_map,
     n_contour=N_CONTOUR,
     mask=mask,
     agg="median",
 )
-
-# %% [markdown]
-# ## 4. Recover the per-band background
-#
-# The filter subtracts a single constant from every pixel in a band, so
-# the background level in band *i* is just `image[ndxs] - filtered[ndxs]`
-# evaluated at any pixel in that band where neither array is NaN.
-# `build_log_bin_edges` and `get_band_indices` are exposed for exactly
-# this kind of post-hoc analysis.
-
-# %%
-edges = build_log_bin_edges(wl_map, N_CONTOUR)
 band_centers = np.sqrt(edges[:-1] * edges[1:])  # geometric mean — log-bin centre
-
-band_bg = np.full(N_CONTOUR, np.nan)
-for i in range(N_CONTOUR):
-    ndxs = get_band_indices(wl_map, edges, i)
-    diff = image[ndxs] - filtered[ndxs]
-    finite = np.isfinite(diff)
-    if finite.any():
-        # any finite element works — the subtraction is constant per band
-        band_bg[i] = diff[finite][0]
 
 print(f"band backgrounds (MJy/sr): min={np.nanmin(band_bg):.3f}, "
       f"max={np.nanmax(band_bg):.3f}, "
       f"median={np.nanmedian(band_bg):.3f}")
+
+# %% [markdown]
+# ## 4. Subtract the background from the image
+#
+# `subtract_background` applies the per-band constant from step 3 to
+# every pixel in the corresponding band. The original `image` is not
+# modified. Bands whose background came back as NaN (entirely
+# masked/all-NaN) are blanked to NaN in the output, matching the
+# upstream "filter failure" branch.
+
+# %%
+filtered = subtract_background(
+    data=image,
+    wl_array=wl_map,
+    band_bg=band_bg,
+    edges=edges,
+)
 
 # Sanity check: with agg='median', the post-filter band *median* over
 # good pixels should be ~0 (the band *mean* generally won't be).

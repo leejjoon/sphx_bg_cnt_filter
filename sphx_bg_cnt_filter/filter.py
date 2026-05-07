@@ -102,12 +102,156 @@ def get_band_indices(wl_array, edges, band):
 _AGG_FUNCS = {"mean": np.nanmean, "median": np.nanmedian}
 
 
+def compute_background(data, wl_array, n_contour, mask=None, agg="mean"):
+    """
+    Compute the 1-D per-band background of an LVF detector image.
+
+    This is the first half of the upstream ``__apply_contour_filter``
+    step (exposure.py:239): for each of ``n_contour`` log-spaced
+    wavelength bands, aggregate the pixel values inside the band into a
+    single number. The result is a 1-D array of length ``n_contour`` that
+    can be subtracted via :func:`subtract_background`.
+
+    Parameters
+    ----------
+    data : ndarray
+        2-D detector image.
+    wl_array : ndarray
+        Per-pixel wavelength map, same shape as ``data``. Strictly
+        positive (required for log binning).
+    n_contour : int
+        Number of log-spaced wavelength bands. Must be positive.
+    mask : ndarray or None, optional
+        ``1`` = good, ``0`` = bad. Bad pixels are excluded from the
+        per-band aggregate (along with pre-existing NaNs in ``data``).
+    agg : {'mean', 'median'}, optional
+        Per-band aggregation. ``'mean'`` (default) reproduces upstream
+        ``np.nanmean``; ``'median'`` substitutes ``np.nanmedian``
+        (deviates from upstream — see :func:`contour_filter`).
+
+    Returns
+    -------
+    band_bg : ndarray, shape (n_contour,)
+        Per-band background level. Bands that are entirely masked or
+        all-NaN come back as ``NaN`` and are treated as a "filter
+        failure" by :func:`subtract_background` (the band is set to NaN
+        in the subtracted image, matching exposure.py:259).
+    edges : ndarray, shape (n_contour + 1,)
+        Log-spaced wavelength edges defining the bands.
+    """
+    if data.shape != wl_array.shape:
+        raise ValueError(
+            "data shape %s does not match wl_array shape %s"
+            % (data.shape, wl_array.shape)
+        )
+    if mask is not None and mask.shape != data.shape:
+        raise ValueError(
+            "mask shape %s does not match data shape %s"
+            % (mask.shape, data.shape)
+        )
+    try:
+        agg_func = _AGG_FUNCS[agg]
+    except KeyError:
+        raise ValueError(
+            "agg must be one of %s, got %r" % (sorted(_AGG_FUNCS), agg)
+        )
+
+    # Compute bin edges in float64 to match the upstream pipeline, where
+    # `MapMakerParams.get_wl_array` returns a float64 array. Loading from
+    # a float32 FITS would otherwise shift a handful of edge pixels into
+    # adjacent bands.
+    wl64 = np.asarray(wl_array, dtype=np.float64)
+    work = np.asarray(data, dtype=float)
+
+    if mask is not None:
+        mask_f = np.where(np.asarray(mask) == 0, np.nan, 1.0)
+        masked_data = work * mask_f
+    else:
+        masked_data = work
+
+    edges = build_log_bin_edges(wl64, n_contour)
+    band_bg = np.full(n_contour, np.nan, dtype=float)
+
+    for i in range(n_contour):
+        ndxs = get_band_indices(wl64, edges, i)
+        if len(ndxs[0]) == 0:
+            continue
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=RuntimeWarning)
+            with np.errstate(all="ignore"):
+                band_bg[i] = agg_func(masked_data[ndxs])
+
+    return band_bg, edges
+
+
+def subtract_background(data, wl_array, band_bg, edges):
+    """
+    Subtract a per-band background from a 2-D image.
+
+    Companion to :func:`compute_background`. The subtraction is applied
+    to *every* pixel in each band (including masked ones), matching the
+    upstream behaviour where ``image.data[ndxs] -= band_bg``. Bands with
+    a NaN ``band_bg`` are blanked to NaN in the output (the upstream
+    "filter failure" branch, exposure.py:259).
+
+    Parameters
+    ----------
+    data : ndarray
+        2-D detector image. Not modified; a new float array is returned.
+    wl_array : ndarray
+        Per-pixel wavelength map, same shape as ``data``.
+    band_bg : ndarray, shape (n_contour,)
+        Per-band background level, e.g. from :func:`compute_background`.
+    edges : ndarray, shape (n_contour + 1,)
+        Log-spaced wavelength edges, e.g. from :func:`compute_background`
+        or :func:`build_log_bin_edges`.
+
+    Returns
+    -------
+    filtered : ndarray
+        Background-subtracted image (float), same shape as ``data``.
+    """
+    if data.shape != wl_array.shape:
+        raise ValueError(
+            "data shape %s does not match wl_array shape %s"
+            % (data.shape, wl_array.shape)
+        )
+    band_bg = np.asarray(band_bg, dtype=float)
+    edges = np.asarray(edges, dtype=np.float64)
+    if band_bg.ndim != 1:
+        raise ValueError("band_bg must be 1-D, got shape %s" % (band_bg.shape,))
+    if edges.shape != (band_bg.size + 1,):
+        raise ValueError(
+            "edges shape %s incompatible with band_bg of length %d "
+            "(expected (%d,))"
+            % (edges.shape, band_bg.size, band_bg.size + 1)
+        )
+
+    out = np.array(data, dtype=float, copy=True)
+    wl64 = np.asarray(wl_array, dtype=np.float64)
+
+    for i in range(band_bg.size):
+        ndxs = get_band_indices(wl64, edges, i)
+        if len(ndxs[0]) == 0:
+            continue
+        bg = band_bg[i]
+        if np.isnan(bg):
+            out[ndxs] = np.nan
+        else:
+            out[ndxs] -= bg
+
+    return out
+
+
 def contour_filter(data, wl_array, n_contour, mask=None, agg="mean"):
     """
     Apply the LVF contour filter to a 2-D image.
 
     Reproduces ``Exposure._Exposure__apply_contour_filter``
-    (exposure.py:239).
+    (exposure.py:239). Thin convenience wrapper around
+    :func:`compute_background` followed by :func:`subtract_background`;
+    use the two-step form directly when you want the per-band
+    background as a 1-D array (e.g. for plotting or further analysis).
 
     Parameters
     ----------
@@ -155,52 +299,10 @@ def contour_filter(data, wl_array, n_contour, mask=None, agg="mean"):
     matches the upstream behaviour where the subtraction is applied to
     ``image.data[ndxs]`` rather than the mask-multiplied copy ``d``.
     """
-    if data.shape != wl_array.shape:
-        raise ValueError(
-            "data shape %s does not match wl_array shape %s"
-            % (data.shape, wl_array.shape)
-        )
-    if mask is not None and mask.shape != data.shape:
-        raise ValueError(
-            "mask shape %s does not match data shape %s"
-            % (mask.shape, data.shape)
-        )
-    try:
-        agg_func = _AGG_FUNCS[agg]
-    except KeyError:
-        raise ValueError(
-            "agg must be one of %s, got %r" % (sorted(_AGG_FUNCS), agg)
-        )
-
-    out = np.array(data, dtype=float, copy=True)
-    # Compute bin edges in float64 to match the upstream pipeline, where
-    # `MapMakerParams.get_wl_array` returns a float64 array. Loading from
-    # a float32 FITS would otherwise shift a handful of edge pixels into
-    # adjacent bands.
-    wl64 = np.asarray(wl_array, dtype=np.float64)
-
-    if mask is not None:
-        mask_f = np.where(np.asarray(mask) == 0, np.nan, 1.0)
-        masked_data = out * mask_f
-    else:
-        masked_data = out
-
-    edges = build_log_bin_edges(wl64, n_contour)
-
-    for i in range(n_contour):
-        ndxs = get_band_indices(wl64, edges, i)
-        if len(ndxs[0]) == 0:
-            continue
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", category=RuntimeWarning)
-            with np.errstate(all="ignore"):
-                band_bg = agg_func(masked_data[ndxs])
-        if np.isnan(band_bg):
-            out[ndxs] = np.nan
-        else:
-            out[ndxs] -= band_bg
-
-    return out
+    band_bg, edges = compute_background(
+        data, wl_array, n_contour, mask=mask, agg=agg,
+    )
+    return subtract_background(data, wl_array, band_bg, edges)
 
 
 def sigma_clip_mask(

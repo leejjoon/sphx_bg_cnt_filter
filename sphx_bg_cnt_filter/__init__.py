@@ -1,8 +1,10 @@
 from .filter import (
+    compute_background,
     contour_filter,
     build_log_bin_edges,
     get_band_indices,
     sigma_clip_mask,
+    subtract_background,
 )
 from .inputs import (
     wavelength_map_from_anchors,
@@ -10,10 +12,12 @@ from .inputs import (
 )
 
 __all__ = [
+    "compute_background",
     "contour_filter",
     "build_log_bin_edges",
     "get_band_indices",
     "sigma_clip_mask",
+    "subtract_background",
     "wavelength_map_from_anchors",
     "mask_from_flags",
 ]
