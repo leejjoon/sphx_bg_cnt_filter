@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sphx_bg_cnt_filter"
+version = "0.1.0"
+description = "Standalone reproduction of the SPHEREx LVF contour filter"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = [
+    "numpy>=1.20",
+    "astropy>=5.0",
+]
+
+[project.scripts]
+sphx-cnt-filter = "sphx_bg_cnt_filter.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["sphx_bg_cnt_filter*"]
