@@ -49,7 +49,9 @@ from sphx_bg_cnt_filter import (
     contour_filter,
     build_log_bin_edges,
     get_band_indices,
+    mask_from_flags,
     sigma_clip_mask,
+    wavelength_map_from_anchors,
 )
 
 # Run this script (or open the notebook) from the directory that
@@ -58,8 +60,6 @@ HERE = "."
 IMAGE_FITS = os.path.join(
     HERE, "level2_2025W23_1C_0165_1D4_spx_l2b-v19-2025-251.fits"
 )
-WL_FITS   = os.path.join(HERE, "wavelength_map.fits")
-MASK_FITS = os.path.join(HERE, "mask.fits")
 
 N_CONTOUR = 17
 
@@ -77,8 +77,11 @@ OUT_PNG = os.path.join(HERE, "example_background_distribution.png")
 # %% [markdown]
 # ## 1. Load inputs
 #
-# `wavelength_map.fits` and `mask.fits` are produced by
-# `test/build_inputs.py`; run it once before this script. The mask read
+# Build the per-pixel wavelength map and the FLAGS-derived bad-pixel
+# mask directly from the L2 FITS using the package helpers
+# `wavelength_map_from_anchors` (bilinear interpolation of the WCS-WAVE
+# anchor grid) and `mask_from_flags` (OR of every `MP_*` bit defined in
+# the FLAGS header except `MP_SOURCE`, plus NaN data pixels). The mask
 # here is the FLAGS-derived bad-pixel mask only — sigma-clipping is
 # layered on next, matching the upstream pipeline order
 # (FLAGS → sources → DBS → sigma_clip → pixelmask → contour filter).
@@ -86,8 +89,20 @@ OUT_PNG = os.path.join(HERE, "example_background_distribution.png")
 # %%
 with fits.open(IMAGE_FITS, memmap=False) as hdul:
     image = np.asarray(hdul["IMAGE"].data, dtype=float)
-wl_map     = np.asarray(fits.getdata(WL_FITS), dtype=float)
-flags_mask = np.asarray(fits.getdata(MASK_FITS))   # 1 = good, 0 = bad
+    flags = np.asarray(hdul["FLAGS"].data)
+    flags_header = hdul["FLAGS"].header
+    rec = hdul["WCS-WAVE"].data[0]
+    x_anchors  = np.asarray(rec["X"]).astype(int)
+    y_anchors  = np.asarray(rec["Y"]).astype(int)
+    wl_anchors = np.asarray(rec["VALUES"])[..., 0].astype(float)
+
+ny, nx = image.shape
+wl_map     = wavelength_map_from_anchors(
+    x_anchors, y_anchors, wl_anchors, nx, ny,
+)
+flags_mask = mask_from_flags(           # 1 = good, 0 = bad
+    flags, header=flags_header, image=image,
+)
 
 print(f"image  : shape={image.shape}, "
       f"finite={np.isfinite(image).sum():,}/{image.size:,}")
