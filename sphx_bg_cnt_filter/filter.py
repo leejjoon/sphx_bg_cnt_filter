@@ -119,8 +119,12 @@ def compute_background(data, wl_array, n_contour, mask=None, agg="mean"):
     wl_array : ndarray
         Per-pixel wavelength map, same shape as ``data``. Strictly
         positive (required for log binning).
-    n_contour : int
-        Number of log-spaced wavelength bands. Must be positive.
+    n_contour : int or 1-D array-like
+        Either the number of log-spaced wavelength bands (positive
+        integer; edges are then built via :func:`build_log_bin_edges`),
+        or a precomputed 1-D array of bin edges of length
+        ``n_bands + 1``. When edges are supplied, they are used as-is
+        and no log spacing is imposed.
     mask : ndarray or None, optional
         ``1`` = good, ``0`` = bad. Bad pixels are excluded from the
         per-band aggregate (along with pre-existing NaNs in ``data``).
@@ -131,13 +135,15 @@ def compute_background(data, wl_array, n_contour, mask=None, agg="mean"):
 
     Returns
     -------
-    band_bg : ndarray, shape (n_contour,)
+    band_bg : ndarray, shape (n_bands,)
         Per-band background level. Bands that are entirely masked or
         all-NaN come back as ``NaN`` and are treated as a "filter
         failure" by :func:`subtract_background` (the band is set to NaN
         in the subtracted image, matching exposure.py:259).
-    edges : ndarray, shape (n_contour + 1,)
-        Log-spaced wavelength edges defining the bands.
+    edges : ndarray, shape (n_bands + 1,)
+        Wavelength edges defining the bands (the input edges if an
+        array was passed, else the log-spaced edges built from the
+        scalar count).
     """
     if data.shape != wl_array.shape:
         raise ValueError(
@@ -169,10 +175,25 @@ def compute_background(data, wl_array, n_contour, mask=None, agg="mean"):
     else:
         masked_data = work
 
-    edges = build_log_bin_edges(wl64, n_contour)
-    band_bg = np.full(n_contour, np.nan, dtype=float)
+    n_contour_arr = np.asarray(n_contour)
+    if n_contour_arr.ndim == 0:
+        edges = build_log_bin_edges(wl64, int(n_contour_arr))
+    elif n_contour_arr.ndim == 1:
+        if n_contour_arr.size < 2:
+            raise ValueError(
+                "n_contour as edges must have at least 2 entries, got %d"
+                % n_contour_arr.size
+            )
+        edges = np.asarray(n_contour_arr, dtype=np.float64)
+    else:
+        raise ValueError(
+            "n_contour must be a scalar or 1-D array, got ndim=%d"
+            % n_contour_arr.ndim
+        )
+    n_bands = edges.size - 1
+    band_bg = np.full(n_bands, np.nan, dtype=float)
 
-    for i in range(n_contour):
+    for i in range(n_bands):
         ndxs = get_band_indices(wl64, edges, i)
         if len(ndxs[0]) == 0:
             continue

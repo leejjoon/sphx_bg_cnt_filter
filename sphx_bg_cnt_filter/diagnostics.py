@@ -28,7 +28,7 @@ from .filter import (
 )
 from .inputs import (
     mask_from_flags,
-    wavelength_map_from_anchors,
+    wavelength_map_from_hdul,
 )
 from .io import fits_open
 
@@ -58,6 +58,11 @@ def extract_background_diagnostics(
     already-open ``astropy.io.fits.HDUList``. When an HDUList is given, it is
     used in place and not closed.
 
+    ``n_contour`` may be either a positive integer (number of log-spaced
+    bands, computed internally) or a 1-D array of pre-computed bin edges
+    of length ``n_bands + 1``. The latter is useful when the caller wants
+    to fix the bands across multiple files.
+
     The returned dict holds: per-band background and edges, post-filter band
     medians, 2-D (wavelength, pixel-value) histograms for before and after
     subtraction, 1-D pixel-value histograms (good pixels only), and the
@@ -76,13 +81,8 @@ def extract_background_diagnostics(
         image = np.asarray(hdul["IMAGE"].data, dtype=float)
         flags = np.asarray(hdul["FLAGS"].data)
         flags_header = hdul["FLAGS"].header
-        rec = hdul["WCS-WAVE"].data[0]
-        x_anchors = np.asarray(rec["X"]).astype(int)
-        y_anchors = np.asarray(rec["Y"]).astype(int)
-        wl_anchors = np.asarray(rec["VALUES"])[..., 0].astype(float)
+        wl_map = wavelength_map_from_hdul(hdul)
 
-    ny, nx = image.shape
-    wl_map = wavelength_map_from_anchors(x_anchors, y_anchors, wl_anchors, nx, ny)
     flags_mask = mask_from_flags(flags, header=flags_header, image=image)
 
     sc_mask = sigma_clip_mask(
@@ -102,6 +102,7 @@ def extract_background_diagnostics(
         mask=mask,
         agg=agg,
     )
+    n_bands = edges.size - 1
     band_centers = np.sqrt(edges[:-1] * edges[1:])
 
     filtered = subtract_background(
@@ -109,8 +110,8 @@ def extract_background_diagnostics(
     )
 
     mask_bool = mask.astype(bool)
-    post_med = np.full(n_contour, np.nan)
-    for i in range(n_contour):
+    post_med = np.full(n_bands, np.nan)
+    for i in range(n_bands):
         ndxs = get_band_indices(wl_map, edges, i)
         v = filtered[ndxs]
         v = v[mask_bool[ndxs] & np.isfinite(v)]
@@ -147,7 +148,7 @@ def extract_background_diagnostics(
         hist_edges=hist_edges,
         pre_hist=pre_hist,
         post_hist=post_hist,
-        n_contour=np.int64(n_contour),
+        n_contour=np.int64(n_bands),
         sigma=np.float64(sigma),
         sc_ncontour=np.int64(sc_ncontour),
         agg=np.array(agg),

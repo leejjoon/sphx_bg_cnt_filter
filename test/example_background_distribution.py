@@ -56,7 +56,7 @@ from sphx_bg_cnt_filter import (
     mask_from_flags,
     sigma_clip_mask,
     subtract_background,
-    wavelength_map_from_anchors,
+    wavelength_map_from_hdul,
 )
 
 # Run this script (or open the notebook) from the directory that
@@ -98,15 +98,9 @@ with fits.open(IMAGE_FITS, memmap=False) as hdul:
     image = np.asarray(hdul["IMAGE"].data, dtype=float)
     flags = np.asarray(hdul["FLAGS"].data)
     flags_header = hdul["FLAGS"].header
-    rec = hdul["WCS-WAVE"].data[0]
-    x_anchors  = np.asarray(rec["X"]).astype(int)
-    y_anchors  = np.asarray(rec["Y"]).astype(int)
-    wl_anchors = np.asarray(rec["VALUES"])[..., 0].astype(float)
+    wl_map = wavelength_map_from_hdul(hdul)
 
 ny, nx = image.shape
-wl_map     = wavelength_map_from_anchors(
-    x_anchors, y_anchors, wl_anchors, nx, ny,
-)
 flags_mask = mask_from_flags(           # 1 = good, 0 = bad
     flags, header=flags_header, image=image,
 )

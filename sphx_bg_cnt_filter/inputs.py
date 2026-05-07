@@ -9,6 +9,8 @@ testing:
 
   - :func:`wavelength_map_from_anchors` builds the per-pixel wavelength
     map by bilinear interpolation of the L2 ``WCS-WAVE`` anchor grid.
+  - :func:`wavelength_map_from_hdul` is a thin convenience wrapper that
+    pulls the anchor grid out of an open ``HDUList``.
   - :func:`mask_from_flags` builds a 1=good/0=bad pixel mask from the
     SSDC L2 ``FLAGS`` bitmask.
 """
@@ -67,6 +69,37 @@ def wavelength_map_from_anchors(x_anchors, y_anchors, wl_anchors, nx, ny):
     for i in range(nx):
         out[:, i] = np.interp(y_out, y_anchors, inter_x[:, i])
     return out
+
+
+def wavelength_map_from_hdul(hdul, image_ext="IMAGE", value_index=0):
+    """
+    Build a per-pixel wavelength map from an open SPHEREx L2 ``HDUList``.
+
+    Reads the ``IMAGE`` extension's shape and the ``WCS-WAVE`` anchor
+    record, then delegates to :func:`wavelength_map_from_anchors`.
+
+    Parameters
+    ----------
+    hdul : astropy.io.fits.HDUList
+        Open L2 HDUList (the caller owns the lifecycle).
+    image_ext : str, optional
+        Extension name to read the output shape from. Default ``"IMAGE"``.
+    value_index : int, optional
+        Which entry of ``record["VALUES"]`` to use along the last axis.
+        ``0`` (default) is central wavelength; ``1`` is bandwidth.
+
+    Returns
+    -------
+    wl_map : (ny, nx) ndarray of float
+        Per-pixel wavelength map.
+    """
+    image = hdul[image_ext].data
+    ny, nx = image.shape
+    rec = hdul["WCS-WAVE"].data[0]
+    x_anchors = np.asarray(rec["X"]).astype(int)
+    y_anchors = np.asarray(rec["Y"]).astype(int)
+    wl_anchors = np.asarray(rec["VALUES"])[..., value_index].astype(float)
+    return wavelength_map_from_anchors(x_anchors, y_anchors, wl_anchors, nx, ny)
 
 
 def mask_from_flags(flags, header=None, bad_bits=None,
