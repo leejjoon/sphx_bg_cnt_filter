@@ -31,6 +31,7 @@ supply that array (e.g. as a separate FITS file or as an HDU named
 import warnings
 
 import numpy as np
+from scipy.interpolate import CubicSpline
 
 
 def build_log_bin_edges(wl_array, n_contour, tol=1e-5):
@@ -205,15 +206,22 @@ def compute_background(data, wl_array, n_contour, mask=None, agg="mean"):
     return band_bg, edges
 
 
-def subtract_background(data, wl_array, band_bg, edges):
+def subtract_background(data, wl_array, band_bg, edges, method="spline"):
     """
     Subtract a per-band background from a 2-D image.
 
-    Companion to :func:`compute_background`. The subtraction is applied
-    to *every* pixel in each band (including masked ones), matching the
-    upstream behaviour where ``image.data[ndxs] -= band_bg``. Bands with
-    a NaN ``band_bg`` are blanked to NaN in the output (the upstream
-    "filter failure" branch, exposure.py:259).
+    Companion to :func:`compute_background`. Two subtraction modes:
+
+    * ``method='spline'`` (default): fit a natural cubic spline
+      through ``(log10(geometric band center), band_bg)`` and subtract
+      its per-pixel evaluation at each pixel's wavelength. Bands with
+      a NaN ``band_bg`` are dropped from the knot set; pixels with
+      NaN wavelength stay NaN. Extrapolation outside the non-NaN knot
+      range is linear (the natural-BC default).
+    * ``method='piecewise'``: subtract the per-band constant from
+      every pixel in that band, matching the upstream behaviour where
+      ``image.data[ndxs] -= band_bg``. Bands with a NaN ``band_bg``
+      are blanked to NaN in the output (exposure.py:259).
 
     Parameters
     ----------
@@ -226,6 +234,8 @@ def subtract_background(data, wl_array, band_bg, edges):
     edges : ndarray, shape (n_contour + 1,)
         Log-spaced wavelength edges, e.g. from :func:`compute_background`
         or :func:`build_log_bin_edges`.
+    method : {'piecewise', 'spline'}, optional
+        Subtraction mode. See above.
 
     Returns
     -------
@@ -247,10 +257,29 @@ def subtract_background(data, wl_array, band_bg, edges):
             "(expected (%d,))"
             % (edges.shape, band_bg.size, band_bg.size + 1)
         )
+    if method not in ("piecewise", "spline"):
+        raise ValueError(
+            "method must be 'piecewise' or 'spline', got %r" % method
+        )
 
-    out = np.array(data, dtype=float, copy=True)
     wl64 = np.asarray(wl_array, dtype=np.float64)
 
+    if method == "spline":
+        good = np.isfinite(band_bg)
+        if good.sum() < 2:
+            raise ValueError(
+                "spline subtraction needs at least 2 finite bands, got %d"
+                % int(good.sum())
+            )
+        knot_x = np.log10(np.sqrt(edges[:-1] * edges[1:]))[good]
+        spline = CubicSpline(
+            knot_x, band_bg[good], bc_type="natural", extrapolate=True,
+        )
+        with np.errstate(invalid="ignore"):
+            bg_map = spline(np.log10(wl64))
+        return np.asarray(data, dtype=float) - bg_map
+
+    out = np.array(data, dtype=float, copy=True)
     for i in range(band_bg.size):
         ndxs = get_band_indices(wl64, edges, i)
         if len(ndxs[0]) == 0:
@@ -264,7 +293,7 @@ def subtract_background(data, wl_array, band_bg, edges):
     return out
 
 
-def contour_filter(data, wl_array, n_contour, mask=None, agg="mean"):
+def contour_filter(data, wl_array, n_contour, mask=None, agg="mean", method="spline"):
     """
     Apply the LVF contour filter to a 2-D image.
 
@@ -301,6 +330,13 @@ def contour_filter(data, wl_array, n_contour, mask=None, agg="mean"):
         unmasked outliers, but **deviates from upstream** and the
         post-filter band *mean* will no longer be ~0 (the band
         *median* will).
+    method : {'spline', 'piecewise'}, optional
+        Subtraction mode. ``'spline'`` (default) fits a natural cubic
+        spline through the per-band values in ``log10(λ)`` and
+        subtracts its per-pixel evaluation; the post-filter band mean
+        is no longer exactly zero but the residual is smooth across
+        band boundaries. ``'piecewise'`` reproduces upstream — a
+        single constant per band, with exactly-zero per-band means.
 
     Returns
     -------
@@ -310,9 +346,10 @@ def contour_filter(data, wl_array, n_contour, mask=None, agg="mean"):
 
     Notes
     -----
-    Bands whose aggregate is NaN (entire band masked or all-NaN) are
-    set to NaN in the output, matching the upstream "filter failure"
-    branch (exposure.py:259).
+    With ``method='spline'`` (default), NaN bands are dropped from the
+    spline's knot set. With ``method='piecewise'``, bands whose
+    aggregate is NaN are set to NaN in the output, matching the
+    upstream "filter failure" branch (exposure.py:259).
 
     The aggregate is subtracted from *every* pixel in the band,
     including masked ones — masking only affects the aggregate
@@ -323,7 +360,7 @@ def contour_filter(data, wl_array, n_contour, mask=None, agg="mean"):
     band_bg, edges = compute_background(
         data, wl_array, n_contour, mask=mask, agg=agg,
     )
-    return subtract_background(data, wl_array, band_bg, edges)
+    return subtract_background(data, wl_array, band_bg, edges, method=method)
 
 
 def sigma_clip_mask(

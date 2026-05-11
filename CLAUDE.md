@@ -1,15 +1,17 @@
 # sphx_bg_cnt_filter — notes for future Claude
 
 Standalone reproduction of the SPHEREx L4-GF map-maker LVF "contour
-filter" (`Exposure.__apply_contour_filter`). Pure NumPy + AstroPy.
+filter" (`Exposure.__apply_contour_filter`). NumPy + SciPy + AstroPy.
 
 See `DEVELOP.md` for upstream references, algorithm gotchas, mask
 semantics, and extension caveats.
 
 ## Dev environment
 
-- Python ≥3.8. The project pins `numpy>=1.20`, `astropy>=5.0`. No
-  scipy.
+- Python ≥3.8. The project pins `numpy>=1.20`, `scipy>=1.6`,
+  `astropy>=5.0`. SciPy is used for the optional `method='spline'`
+  background subtraction (natural cubic spline through per-band
+  values).
 - `uv venv .venv && uv pip install -e .` from the repo root sets up an
   editable install with the `sphx-cnt-filter` console entry point.
 - The console script lives at `.venv/bin/sphx-cnt-filter`. The package

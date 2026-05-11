@@ -180,6 +180,17 @@ def build_parser():
         ),
     )
     p.add_argument(
+        "--method", choices=("spline", "piecewise"), default="spline",
+        help=(
+            "Background subtraction mode. 'spline' (default) fits a "
+            "natural cubic spline through (log10(geometric band "
+            "center), band background) and subtracts the per-pixel "
+            "spline evaluation; smoother across band boundaries. "
+            "'piecewise' subtracts a single constant per band "
+            "(matches upstream; per-band means are exactly zero)."
+        ),
+    )
+    p.add_argument(
         "-o", "--output",
         help=(
             "Output FITS path. Default: <input>.cntfilt.fits next to "
@@ -390,8 +401,9 @@ def main(argv=None):
         )
 
     print(
-        "Applying contour filter with %d wavelength bins (agg=%s)..."
-        % (args.n_contour, args.agg)
+        "Applying contour filter with %d wavelength bins "
+        "(agg=%s, method=%s)..."
+        % (args.n_contour, args.agg, args.method)
     )
     filtered = contour_filter(
         data=data,
@@ -399,6 +411,7 @@ def main(argv=None):
         n_contour=args.n_contour,
         mask=mask,
         agg=args.agg,
+        method=args.method,
     )
 
     if args.output:
@@ -419,10 +432,11 @@ def main(argv=None):
 
     header["HISTORY"] = (
         "sphx_bg_cnt_filter: applied LVF contour filter "
-        "(n_contour=%d, agg=%s, mask=%s, flags_mask=%s)"
-        % (args.n_contour, args.agg, mask_descr, flags_used)
+        "(n_contour=%d, agg=%s, method=%s, mask=%s, flags_mask=%s)"
+        % (args.n_contour, args.agg, args.method, mask_descr, flags_used)
     )
     header["CNTFAGG"] = (args.agg, "per-band aggregation (mean|median)")
+    header["CNTFMETH"] = (args.method, "subtraction method (piecewise|spline)")
     if args.sigma_clip is not None:
         header["HISTORY"] = (
             "sphx_bg_cnt_filter: sigma-clip mask "
