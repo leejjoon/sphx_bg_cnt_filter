@@ -206,6 +206,112 @@ def compute_background(data, wl_array, n_contour, mask=None, agg="mean"):
     return band_bg, edges
 
 
+def compute_background_chunked(
+    data,
+    wl_array,
+    n_contour,
+    n_chunks=6,
+    quantile=0.25,
+    chunk_axis=1,
+    mask=None,
+    agg="mean",
+):
+    """
+    Compute the 1-D per-band background as a quantile across spatial chunks.
+
+    Splits the detector along ``chunk_axis`` (default: numpy axis 1,
+    i.e. NAXIS1, the cross-dispersion direction for SPHEREx LVF) into
+    ``n_chunks`` near-equal slabs, runs :func:`compute_background`
+    independently on each slab on a *shared* band-edge grid built from
+    the full image, then collapses the (n_chunks, n_bands) stack into a
+    final 1-D profile by taking ``np.nanquantile(..., quantile, axis=0)``.
+
+    The shared edge grid matters: per-chunk independent edges would
+    give different wavelength binning per chunk and the across-chunk
+    quantile would mix bands. Edges are always built from the full
+    ``wl_array``.
+
+    Parameters
+    ----------
+    data, wl_array, n_contour, mask, agg
+        See :func:`compute_background`.
+    n_chunks : int, optional
+        Number of spatial chunks along ``chunk_axis``. Default ``6``.
+        Pass ``1`` to recover the global :func:`compute_background`
+        behaviour (the only chunk spans the full image).
+    quantile : float, optional
+        Quantile in ``[0, 1]`` taken across chunks to form the final
+        per-band background. Default ``0.25`` — the lower quartile,
+        which biases toward the cleaner (less-source-contaminated)
+        slabs.
+    chunk_axis : int, optional
+        Numpy axis along which to split. Default ``1`` (NAXIS1, the
+        cross-dispersion axis for SPHEREx LVF — each chunk still spans
+        the full wavelength range).
+
+    Returns
+    -------
+    band_bg : ndarray, shape (n_bands,)
+        Final per-band background = ``nanquantile`` across chunks.
+    edges : ndarray, shape (n_bands + 1,)
+        Wavelength edges (built once from the full ``wl_array``).
+    chunk_profiles : ndarray, shape (n_chunks, n_bands)
+        Per-chunk 1-D backgrounds, in chunk order along ``chunk_axis``.
+    chunk_slices : list of (int, int)
+        ``(start, stop)`` index range for each chunk along
+        ``chunk_axis`` (Python half-open).
+    """
+    if n_chunks < 1:
+        raise ValueError("n_chunks must be >= 1, got %d" % n_chunks)
+    if not (0.0 <= quantile <= 1.0):
+        raise ValueError(
+            "quantile must be in [0, 1], got %r" % (quantile,)
+        )
+    if chunk_axis < 0 or chunk_axis >= data.ndim:
+        raise ValueError(
+            "chunk_axis %d out of range for ndim=%d"
+            % (chunk_axis, data.ndim)
+        )
+
+    # Build shared edges once from the full image. Reusing
+    # `compute_background` with n_chunks=1 logic would re-derive edges
+    # per chunk, which we don't want.
+    n_contour_arr = np.asarray(n_contour)
+    if n_contour_arr.ndim == 0:
+        edges = build_log_bin_edges(
+            np.asarray(wl_array, dtype=np.float64), int(n_contour_arr)
+        )
+    else:
+        edges = np.asarray(n_contour_arr, dtype=np.float64)
+
+    width = data.shape[chunk_axis]
+    chunk_idx_arrays = np.array_split(np.arange(width), n_chunks)
+    chunk_slices = [
+        (int(idx[0]), int(idx[-1]) + 1)
+        for idx in chunk_idx_arrays
+        if idx.size > 0
+    ]
+    n_chunks_eff = len(chunk_slices)
+    n_bands = edges.size - 1
+    chunk_profiles = np.full((n_chunks_eff, n_bands), np.nan, dtype=float)
+
+    for i, (lo, hi) in enumerate(chunk_slices):
+        sl = [slice(None)] * data.ndim
+        sl[chunk_axis] = slice(lo, hi)
+        sl = tuple(sl)
+        m_slice = None if mask is None else mask[sl]
+        profile_i, _ = compute_background(
+            data[sl], wl_array[sl], edges, mask=m_slice, agg=agg,
+        )
+        chunk_profiles[i] = profile_i
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", category=RuntimeWarning)
+        band_bg = np.nanquantile(chunk_profiles, quantile, axis=0)
+
+    return band_bg, edges, chunk_profiles, chunk_slices
+
+
 def subtract_background(data, wl_array, band_bg, edges, method="spline"):
     """
     Subtract a per-band background from a 2-D image.
@@ -293,7 +399,17 @@ def subtract_background(data, wl_array, band_bg, edges, method="spline"):
     return out
 
 
-def contour_filter(data, wl_array, n_contour, mask=None, agg="mean", method="spline"):
+def contour_filter(
+    data,
+    wl_array,
+    n_contour,
+    mask=None,
+    agg="mean",
+    method="spline",
+    n_chunks=6,
+    quantile=0.25,
+    chunk_axis=1,
+):
     """
     Apply the LVF contour filter to a 2-D image.
 
@@ -337,6 +453,13 @@ def contour_filter(data, wl_array, n_contour, mask=None, agg="mean", method="spl
         is no longer exactly zero but the residual is smooth across
         band boundaries. ``'piecewise'`` reproduces upstream — a
         single constant per band, with exactly-zero per-band means.
+    n_chunks, quantile, chunk_axis
+        See :func:`compute_background_chunked`. With the default
+        ``n_chunks=6, quantile=0.25``, the per-band background is the
+        25th percentile across 6 cross-dispersion slabs — biased toward
+        the cleaner slabs and so more robust to source contamination
+        than the global mean. Pass ``n_chunks=1`` to disable chunking
+        and recover :func:`compute_background`.
 
     Returns
     -------
@@ -357,9 +480,16 @@ def contour_filter(data, wl_array, n_contour, mask=None, agg="mean", method="spl
     matches the upstream behaviour where the subtraction is applied to
     ``image.data[ndxs]`` rather than the mask-multiplied copy ``d``.
     """
-    band_bg, edges = compute_background(
-        data, wl_array, n_contour, mask=mask, agg=agg,
-    )
+    if n_chunks > 1:
+        band_bg, edges, _, _ = compute_background_chunked(
+            data, wl_array, n_contour,
+            n_chunks=n_chunks, quantile=quantile, chunk_axis=chunk_axis,
+            mask=mask, agg=agg,
+        )
+    else:
+        band_bg, edges = compute_background(
+            data, wl_array, n_contour, mask=mask, agg=agg,
+        )
     return subtract_background(data, wl_array, band_bg, edges, method=method)
 
 

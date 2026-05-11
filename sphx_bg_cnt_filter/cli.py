@@ -36,7 +36,12 @@ import sys
 import numpy as np
 from astropy.io import fits
 
-from .filter import contour_filter, sigma_clip_mask
+from .filter import (
+    compute_background,
+    compute_background_chunked,
+    sigma_clip_mask,
+    subtract_background,
+)
 from .io import fits_open
 
 # Bit position for MP_SOURCE in SSDC FLAGS. We exclude this bit from the
@@ -191,6 +196,32 @@ def build_parser():
         ),
     )
     p.add_argument(
+        "--n-chunks", type=int, default=6, metavar="N",
+        help=(
+            "Split the image into N spatial chunks along --chunk-axis "
+            "and take the quantile across per-chunk per-band profiles. "
+            "Default 6. Pass 1 to disable chunking (single global "
+            "profile). When N > 1, the per-chunk profiles are saved "
+            "next to the output as <output_stem>.bgchunks.npz."
+        ),
+    )
+    p.add_argument(
+        "--quantile", type=float, default=0.25, metavar="Q",
+        help=(
+            "Quantile in [0,1] taken across chunks to form the final "
+            "per-band background. Default 0.25 (lower quartile), "
+            "biasing toward cleaner slabs."
+        ),
+    )
+    p.add_argument(
+        "--chunk-axis", type=int, default=1, metavar="AXIS",
+        help=(
+            "Numpy axis along which to split (0 = NAXIS2, 1 = NAXIS1). "
+            "Default 1 = NAXIS1, the cross-dispersion axis for SPHEREx "
+            "LVF (each chunk spans the full wavelength range)."
+        ),
+    )
+    p.add_argument(
         "-o", "--output",
         help=(
             "Output FITS path. Default: <input>.cntfilt.fits next to "
@@ -268,6 +299,12 @@ def main(argv=None):
             "upstream pipeline; nothing to do)",
             file=sys.stderr,
         )
+        return 1
+    if args.n_chunks < 1:
+        print("--n-chunks must be >= 1", file=sys.stderr)
+        return 1
+    if not (0.0 <= args.quantile <= 1.0):
+        print("--quantile must be in [0, 1]", file=sys.stderr)
         return 1
 
     data_ext = _resolve_ext(args.data_ext)
@@ -402,16 +439,32 @@ def main(argv=None):
 
     print(
         "Applying contour filter with %d wavelength bins "
-        "(agg=%s, method=%s)..."
-        % (args.n_contour, args.agg, args.method)
+        "(agg=%s, method=%s, n_chunks=%d, quantile=%.3f, chunk_axis=%d)..."
+        % (
+            args.n_contour, args.agg, args.method,
+            args.n_chunks, args.quantile, args.chunk_axis,
+        )
     )
-    filtered = contour_filter(
-        data=data,
-        wl_array=wl_array,
-        n_contour=args.n_contour,
-        mask=mask,
-        agg=args.agg,
-        method=args.method,
+    if args.n_chunks > 1:
+        band_bg, edges, chunk_profiles, chunk_slices = compute_background_chunked(
+            data=data,
+            wl_array=wl_array,
+            n_contour=args.n_contour,
+            n_chunks=args.n_chunks,
+            quantile=args.quantile,
+            chunk_axis=args.chunk_axis,
+            mask=mask,
+            agg=args.agg,
+        )
+    else:
+        band_bg, edges = compute_background(
+            data=data, wl_array=wl_array, n_contour=args.n_contour,
+            mask=mask, agg=args.agg,
+        )
+        chunk_profiles = band_bg.reshape(1, -1).copy()
+        chunk_slices = [(0, data.shape[args.chunk_axis])]
+    filtered = subtract_background(
+        data, wl_array, band_bg, edges, method=args.method,
     )
 
     if args.output:
@@ -432,11 +485,19 @@ def main(argv=None):
 
     header["HISTORY"] = (
         "sphx_bg_cnt_filter: applied LVF contour filter "
-        "(n_contour=%d, agg=%s, method=%s, mask=%s, flags_mask=%s)"
-        % (args.n_contour, args.agg, args.method, mask_descr, flags_used)
+        "(n_contour=%d, agg=%s, method=%s, n_chunks=%d, "
+        "quantile=%.3f, chunk_axis=%d, mask=%s, flags_mask=%s)"
+        % (
+            args.n_contour, args.agg, args.method,
+            args.n_chunks, args.quantile, args.chunk_axis,
+            mask_descr, flags_used,
+        )
     )
     header["CNTFAGG"] = (args.agg, "per-band aggregation (mean|median)")
     header["CNTFMETH"] = (args.method, "subtraction method (piecewise|spline)")
+    header["CNTFNCHK"] = (args.n_chunks, "n_chunks for chunked background")
+    header["CNTFQNTL"] = (args.quantile, "across-chunk quantile for background")
+    header["CNTFCAX"]  = (args.chunk_axis, "numpy axis for chunking")
     if args.sigma_clip is not None:
         header["HISTORY"] = (
             "sphx_bg_cnt_filter: sigma-clip mask "
@@ -453,6 +514,23 @@ def main(argv=None):
         out_path, overwrite=args.overwrite,
     )
     print("Wrote %s" % out_path)
+
+    if args.n_chunks > 1:
+        npz_root, npz_ext = os.path.splitext(out_path)
+        if npz_ext.lower() != ".fits":
+            npz_root = out_path
+        npz_path = npz_root + ".bgchunks.npz"
+        np.savez(
+            npz_path,
+            chunk_profiles=chunk_profiles,
+            edges=edges,
+            final_bg=band_bg,
+            chunk_slices=np.asarray(chunk_slices, dtype=np.int64),
+            quantile=np.float64(args.quantile),
+            chunk_axis=np.int64(args.chunk_axis),
+        )
+        print("Wrote %s  (chunk_profiles shape %s)"
+              % (npz_path, chunk_profiles.shape))
     return 0
 
 

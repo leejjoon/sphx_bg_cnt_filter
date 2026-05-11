@@ -1,5 +1,6 @@
 from .filter import (
     compute_background,
+    compute_background_chunked,
     contour_filter,
     build_log_bin_edges,
     get_band_indices,
@@ -14,6 +15,7 @@ from .inputs import (
 
 __all__ = [
     "compute_background",
+    "compute_background_chunked",
     "contour_filter",
     "build_log_bin_edges",
     "get_band_indices",
